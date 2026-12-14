@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>音韻配列學習器 Phonotactic Learner</title>
+<style>
+:root{--bg:#171126;--card:#221839;--card2:#2c2147;--ink:#f2eef8;--mut:#b3a8c9;--acc:#c792ff;--acc2:#ffd166;--good:#6fe3a5;--bad:#ff7a7a;--line:#42336a}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:linear-gradient(160deg,#171126,#201638 60%,#2a1d4d);color:var(--ink);line-height:1.55}
+header{padding:28px 18px 8px;max-width:1080px;margin:auto}
+h1{margin:0;font-size:clamp(1.5rem,4.5vw,2.4rem)}h1 .en{color:var(--acc);font-size:.55em;display:block;letter-spacing:.06em}
+.sub{color:var(--mut);max-width:800px}
+main{max-width:1080px;margin:auto;padding:14px 18px 30px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+h2{margin:.1em 0 .6em;font-size:1.15rem;color:var(--acc)}
+.controls{display:flex;flex-wrap:wrap;gap:14px;align-items:end}
+label{display:grid;gap:4px;font-size:.85rem;color:var(--mut)}
+input[type=text]{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:9px;font-size:1.05rem;letter-spacing:.08em}
+input[type=range]{accent-color:var(--acc)}
+button{background:var(--acc);color:#240b45;border:0;border-radius:10px;padding:9px 16px;font-weight:700;cursor:pointer;font-size:.95rem}
+button.ghost{background:var(--card2);color:var(--ink);border:1px solid var(--line)}
+button:active{transform:translateY(1px)}
+.stats{display:flex;flex-wrap:wrap;gap:18px}.stat b{display:block;font-size:1.3rem;color:var(--acc2)}
+.stat span{color:var(--mut);font-size:.82rem}
+.grid{display:grid;grid-template-columns:1fr;gap:16px}@media(min-width:820px){.grid{grid-template-columns:1fr 1fr}}
+canvas{width:100%;height:auto;background:var(--card2);border-radius:12px;border:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;font-size:.92rem}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--mut)}.num{text-align:right;font-variant-numeric:tabular-nums}
+.bar{height:11px;background:var(--card2);border-radius:6px;overflow:hidden;min-width:80px}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--acc2))}
+.chips{display:flex;flex-wrap:wrap;gap:7px}.chip{background:var(--card2);border:1px solid var(--line);padding:4px 12px;border-radius:999px;letter-spacing:.05em}
+.note{color:var(--mut);font-size:.9rem}.warn{color:var(--bad)}
+.wug-big{font-size:1.5rem;font-weight:800;color:var(--acc2);letter-spacing:.06em}
+ol.steps{margin:.4em 0;padding-left:1.4em;color:var(--mut)}ol.steps b{color:var(--ink)}
+code{background:var(--card2);padding:1px 6px;border-radius:6px}
+footer{max-width:1080px;margin:auto;padding:0 18px 34px;color:var(--mut);font-size:.85rem}
+</style>
+</head>
+<body>
+<header>
+<h1>音韻配列學習器<span class="en">PHONOTACTIC LEARNER · MAXENT</span></h1>
+<p class="sub">一個虛構語言的詞彙（<b>合成示意語料</b>）藏著音節結構限制：沒有複雜聲母、沒有濁塞音、韻尾只能是鼻音、元音要和諧……<b>MaxEnt（最大熵／調和語法）模型</b>只看詞彙、以梯度上升學習每條約束的權重，再用 <b>wug test</b> 評分沒見過的新詞——像母語者對「假詞」的直覺一樣。</p>
+</header>
+<main>
+<section class="card">
+<h2>學習控制</h2>
+<div class="controls">
+<label>迭代次數 <span id="it-label">250</span><input type="range" id="in-iter" min="10" max="600" step="10" value="250"></label>
+<label>學習率 <span id="lr-label">0.50</span><input type="range" id="in-lr" min="0.05" max="1.5" step="0.05" value="0.5"></label>
+<label>先驗強度 λ <span id="lam-label">0.010</span><input type="range" id="in-lam" min="0" max="0.1" step="0.005" value="0.01"></label>
+<button id="btn-train">重新學習</button>
+<button id="btn-sample" class="ghost">從模型抽樣新詞</button>
+</div>
+<div class="stats" style="margin-top:12px">
+<div class="stat"><b id="st-ll0">–</b><span>初始平均 log 似然（每詞）</span></div>
+<div class="stat"><b id="st-ll1">–</b><span>學習後平均 log 似然</span></div>
+<div class="stat"><b id="st-lex">–</b><span>詞彙量（合成示意）</span></div>
+<div class="stat"><b id="st-cand">–</b><span>候選空間（長度 2–5 全部字串）</span></div>
+</div>
+<p class="note" id="sample-out"></p>
+</section>
+
+<div class="grid">
+<section class="card">
+<h2>約束權重（學習結果）</h2>
+<table><thead><tr><th>約束</th><th class="num">權重 w</th><th></th><th class="num">詞彙違反均值</th><th class="num">模型期望</th></tr></thead><tbody id="weight-body"></tbody></table>
+<p class="note">MaxEnt 最適點上「模型期望違反 ≈ 詞彙實際違反」（矩匹配）；λ 先驗讓絕對禁令的權重停在有限值而非無限大。</p>
+</section>
+<section class="card">
+<h2>學習曲線</h2>
+<canvas id="cv-ll" width="640" height="340"></canvas>
+<p class="note">平均 log 似然（含先驗）隨迭代上升並趨平——梯度上升收斂中。</p>
+</section>
+</div>
+
+<section class="card">
+<h2>Wug test：評分沒見過的新詞</h2>
+<div class="controls">
+<label>新詞（音段字母，如 pata、ptak、baba）<input type="text" id="in-wug" value="panta" maxlength="12"></label>
+<button id="btn-wug">評分</button>
+</div>
+<p><span class="wug-big" id="wug-word">–</span> <span id="wug-verdict"></span></p>
+<div class="stats">
+<div class="stat"><b id="wug-harmony">–</b><span>調和值 H = −Σ w·違反</span></div>
+<div class="stat"><b id="wug-prob">–</b><span>同長度候選中的機率 P</span></div>
+<div class="stat"><b id="wug-pct">–</b><span>勝過同長度候選的比例</span></div>
+</div>
+<table style="margin-top:10px"><thead><tr><th>約束</th><th class="num">違反次數</th><th class="num">權重</th><th class="num">罰分</th></tr></thead><tbody id="wug-body"></tbody></table>
+<h2 style="margin-top:18px">預設 wug 詞排行（依調和值）</h2>
+<table><thead><tr><th>新詞</th><th class="num">H</th><th class="num">P（同長度）</th><th>判讀</th></tr></thead><tbody id="preset-body"></tbody></table>
+</section>
+
+<section class="card">
+<h2>訓練詞彙（合成示意語料，節錄）</h2>
+<div class="chips" id="lex-list"></div>
+<p class="note">音段庫：子音 p t k b m n s、元音 a i u。詞彙由隱藏的「真實文法」產生（CV 音節、鼻音韻尾、部位同化、元音和諧、無濁塞音），但學習器只看詞彙本身，不知道規則。</p>
+</section>
+
+<section class="card">
+<h2>方法（真實演算法，非示意圖）</h2>
+<ol class="steps">
+<li><b>約束與違反向量</b>：每條約束是字串的函數 f<sub>k</sub>(x)＝違反次數（音節化規則：母音間單子音歸聲母、雙子音第一個歸韻尾、詞首子音串為複雜聲母、詞尾子音為韻尾）。</li>
+<li><b>MaxEnt 分布</b>：P(x) ∝ exp(−Σ<sub>k</sub> w<sub>k</sub> f<sub>k</sub>(x))，在同長度候選空間（音段庫全部字串，長度 2–5 共 111,100 個）內正規化，避免長度偏差。相同違反向量的候選先聚合計數，配分函數 Z 精確計算而非近似。</li>
+<li><b>梯度學習</b>：平均 log 似然對 w<sub>k</sub> 的梯度 ＝ 模型期望違反 − 詞彙實際違反 − 2λw<sub>k</sub>（高斯先驗）；梯度上升並投影 w≥0。</li>
+<li><b>Wug test</b>：新詞的調和值 H、機率與百分位直接由學到的權重算出；違反高權重約束的新詞被判為「不像這個語言的詞」。</li>
+</ol>
+<p class="note warn">⚠ 誠實標示：語言與詞彙為合成示意語料、約束清單為教學模型設定；MaxEnt 梯度學習與配分函數為真實實作，結論不可套用到任何真實語言。</p>
+</section>
+</main>
+<footer><p>免責聲明：本頁為非營利教育用途之教學模型，使用合成示意語料，不代表任何真實語言的音韻分析。</p></footer>
+
+<script>
+'use strict';
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+var SEGMENTS=['p','t','k','b','m','n','s','a','i','u'];
+var VOWELS='aeiou',VOICED_OBS='bdgvz',OBSTRUENTS='ptkbdgsfvz',NASALS='mn';
+function classSet(str){var o={};for(var i=0;i<str.length;i++)o[str[i]]=1;return o;}
+var IS_VOWEL=classSet(VOWELS),IS_VOICED=classSet(VOICED_OBS),IS_OBS=classSet(OBSTRUENTS),IS_NASAL=classSet(NASALS),IS_LABIAL=classSet('pbmfv');
+var CONSTRAINTS=[
+ {id:'complexOnset',zh:'*複雜聲母',desc:'詞首子音串／母音間三子音'},
+ {id:'coda',zh:'*韻尾',desc:'任何韻尾子音'},
+ {id:'obstruentCoda',zh:'*阻塞音韻尾',desc:'韻尾為阻塞音'},
+ {id:'voicedObstruent',zh:'*濁阻塞音',desc:'b d g v z 出現'},
+ {id:'hiatus',zh:'*母音連續',desc:'相鄰母音 VV'},
+ {id:'noVowel',zh:'*無母音',desc:'整詞沒有母音'},
+ {id:'disharmony',zh:'*元音不和諧',desc:'前母音 i/e 與後母音 u/o 混用'},
+ {id:'identicalAdjacent',zh:'*同音相鄰',desc:'相同音段相鄰'},
+ {id:'placeMismatch',zh:'*部位不同化',desc:'鼻音與後接阻塞音部位不一致'}
+];
+function normalize(word){return String(word).toLowerCase().replace(/[\s\-']/g,'');}
+/* violation vector aligned with CONSTRAINTS */
+function violations(word){
+  var w=normalize(word),n=w.length;
+  var v=new Array(CONSTRAINTS.length).fill(0);
+  if(n===0)return v;
+  var isV=[],i;
+  for(i=0;i<n;i++)isV.push(!!IS_VOWEL[w[i]]);
+  var vowelIdx=[];for(i=0;i<n;i++)if(isV[i])vowelIdx.push(i);
+  /* consonant runs */
+  var runs=[],start=null;
+  for(i=0;i<=n;i++){
+    if(i<n&&!isV[i]){if(start===null)start=i;}
+    else if(start!==null){runs.push({s:start,e:i});start=null;}
+  }
+  var codaPos={};
+  runs.forEach(function(r){
+    var len=r.e-r.s,atStart=r.s===0,atEnd=r.e===n;
+    if(atStart&&!atEnd){v[0]+=Math.max(0,len-1);}
+    else if(atEnd&&!atStart){for(var j=r.s;j<r.e;j++)codaPos[j]=true;}
+    else if(!atStart&&!atEnd){
+      if(len>=2)codaPos[r.s]=true;
+      if(len>=3)v[0]+=len-2;
+    }else{ /* whole word consonants */
+      for(var j2=r.s;j2<r.e;j2++)codaPos[j2]=true;
+      v[0]+=Math.max(0,len-1);
+    }
+  });
+  Object.keys(codaPos).forEach(function(p){
+    v[1]++;
+    if(IS_OBS[w[p]])v[2]++;
+  });
+  var hasFront=false,hasBack=false;
+  for(i=0;i<n;i++){
+    var ch=w[i];
+    if(IS_VOICED[ch])v[3]++;
+    if(ch==='i'||ch==='e')hasFront=true;
+    if(ch==='u'||ch==='o')hasBack=true;
+    if(i>0){
+      if(isV[i]&&isV[i-1])v[4]++;
+      if(w[i]===w[i-1])v[7]++;
+      var prev=w[i-1];
+      if(IS_NASAL[prev]&&IS_OBS[ch]){
+        var labial=!!IS_LABIAL[ch];
+        if((prev==='m'&&!labial)||(prev==='n'&&labial))v[8]++;
+      }
+    }
+  }
+  if(vowelIdx.length===0)v[5]=1;
+  if(hasFront&&hasBack)v[6]=1;
+  return v;
+}
+function violationsNamed(word){
+  var v=violations(word),o={};
+  CONSTRAINTS.forEach(function(c,i){o[c.id]=v[i];});
+  return o;
+}
+/* ---------- synthetic lexicon ---------- */
+function generateLexicon(seed,count){
+  seed=seed==null?11:seed;count=count||120;
+  var rng=mulberry32(seed);
+  var onsets=['p','t','k','m','n','s'];
+  var templates=[['C','V','C','V'],['C','V','C','V'],['C','V','N'],['C','V'],
+                 ['C','V','N','C','V'],['C','V','C','V','N'],['V','C','V'],['C','V','C','V','N']];
+  var words=[];
+  for(var i=0;i<count;i++){
+    var tpl=templates[Math.floor(rng()*templates.length)];
+    var vowelSet=rng()<0.5?['a','i']:['a','u']; /* harmony */
+    var out=[];
+    for(var j=0;j<tpl.length;j++){
+      var slot=tpl[j];
+      if(slot==='C')out.push(onsets[Math.floor(rng()*onsets.length)]);
+      else if(slot==='V')out.push(vowelSet[Math.floor(rng()*vowelSet.length)]);
+      else if(slot==='N'){
+        var nextC=tpl[j+1]==='C'?null:null;
+        out.push('n'); /* placeholder, fixed below if followed by C */
+        out[out.length-1]='__N__';
+      }
+    }
+    /* resolve nasals: assimilate to following consonant, else random m/n */
+    for(var k=0;k<out.length;k++){
+      if(out[k]==='__N__'){
+        var nxt=out[k+1];
+        if(nxt==='n')out[k]='m';
+        else if(nxt==='m')out[k]='n';
+        else if(nxt&&'pm'.indexOf(nxt)!==-1)out[k]='m';
+        else if(nxt)out[k]='n';
+        else out[k]=rng()<0.5?'m':'n';
+      }
+    }
+    words.push(out.join(''));
+  }
+  return words;
+}
+var LEXICON=generateLexicon(11,120);
+/* ---------- candidate space: all strings length 2..5, aggregated by violation pattern ---------- */
+var CANDIDATES_BY_LENGTH={},PATTERNS_BY_LENGTH={},TOTAL_CANDIDATES=0;
+(function buildCandidates(){
+  for(var len=2;len<=5;len++){
+    var list=[],patterns={},total=Math.pow(SEGMENTS.length,len);
+    for(var code=0;code<total;code++){
+      var x=code,chars=new Array(len);
+      for(var pos=len-1;pos>=0;pos--){chars[pos]=SEGMENTS[x%SEGMENTS.length];x=Math.floor(x/SEGMENTS.length);}
+      var word=chars.join('');
+      list.push(word);
+      var v=violations(word),key=v.join(',');
+      if(patterns[key])patterns[key].count++;
+      else patterns[key]={violations:v,count:1,example:word};
+    }
+    CANDIDATES_BY_LENGTH[len]=list;
+    PATTERNS_BY_LENGTH[len]=Object.keys(patterns).map(function(k){return patterns[k];});
+    TOTAL_CANDIDATES+=list.length;
+  }
+})();
+function observedMean(lexicon){
+  var mean=new Array(CONSTRAINTS.length).fill(0);
+  lexicon.forEach(function(w){var v=violations(w);for(var i=0;i<mean.length;i++)mean[i]+=v[i];});
+  return mean.map(function(x){return x/lexicon.length;});
+}
+function lengthProps(lexicon){
+  var props={},n=lexicon.length;
+  lexicon.forEach(function(w){props[w.length]=(props[w.length]||0)+1;});
+  Object.keys(props).forEach(function(k){props[k]/=n;});
+  return props;
+}
+function dot(w,v){var s=0;for(var i=0;i<w.length;i++)s+=w[i]*v[i];return s;}
+/* log Z and expected violations for one length */
+function lengthStats(weights,len){
+  var pats=PATTERNS_BY_LENGTH[len];
+  var scores=pats.map(function(p){return -dot(weights,p.violations);});
+  var mx=Math.max.apply(null,scores);
+  var Z=0,exp=new Array(CONSTRAINTS.length).fill(0);
+  pats.forEach(function(p,i){
+    var mass=p.count*Math.exp(scores[i]-mx);Z+=mass;
+    for(var k=0;k<exp.length;k++)exp[k]+=mass*p.violations[k];
+  });
+  return {logZ:mx+Math.log(Z),expected:exp.map(function(x){return x/Z;})};
+}
+function expectedViolations(weights,lexicon){
+  var props=lengthProps(lexicon),exp=new Array(CONSTRAINTS.length).fill(0);
+  Object.keys(props).forEach(function(len){
+    var st=lengthStats(weights,parseInt(len,10));
+    for(var k=0;k<exp.length;k++)exp[k]+=props[len]*st.expected[k];
+  });
+  return exp;
+}
+/* mean log-likelihood incl. Gaussian prior -lambda*||w||^2 */
+function logLikelihood(weights,lexicon,lambda){
+  lambda=lambda==null?0.01:lambda;
+  var obs=observedMean(lexicon),props=lengthProps(lexicon);
+  var ll=-dot(weights,obs);
+  Object.keys(props).forEach(function(len){
+    ll-=props[len]*lengthStats(weights,parseInt(len,10)).logZ;
+  });
+  var prior=0;weights.forEach(function(w){prior+=w*w;});
+  return ll-lambda*prior;
+}
+function gradient(weights,lexicon,lambda){
+  lambda=lambda==null?0.01:lambda;
+  var obs=observedMean(lexicon),exp=expectedViolations(weights,lexicon);
+  return exp.map(function(e,i){return e-obs[i]-2*lambda*weights[i];});
+}
+function train(opts){
+  opts=opts||{};
+  var lexicon=opts.lexicon||LEXICON;
+  var iterations=opts.iterations||250,lr=opts.lr==null?0.5:opts.lr,lambda=opts.lambda==null?0.01:opts.lambda;
+  var weights=new Array(CONSTRAINTS.length).fill(0);
+  var history=[logLikelihood(weights,lexicon,lambda)];
+  for(var it=0;it<iterations;it++){
+    var g=gradient(weights,lexicon,lambda);
+    for(var k=0;k<weights.length;k++)weights[k]=Math.max(0,weights[k]+lr*g[k]);
+    if((it+1)%5===0||it===iterations-1)history.push(logLikelihood(weights,lexicon,lambda));
+  }
+  return {weights:weights,history:history,iterations:iterations,lr:lr,lambda:lambda,
+    initialLL:history[0],finalLL:history[history.length-1],
+    observed:observedMean(lexicon),expected:expectedViolations(weights,lexicon)};
+}
+function harmony(word,weights){return -dot(weights,violations(word));}
+function scoreWug(word,weights){
+  var w=normalize(word),v=violations(w),h=-dot(weights,v);
+  var prob=null,percentile=null;
+  if(PATTERNS_BY_LENGTH[w.length]){
+    var st=lengthStats(weights,w.length);
+    prob=Math.exp(h-st.logZ);
+    var below=0,total=0;
+    PATTERNS_BY_LENGTH[w.length].forEach(function(p){
+      total+=p.count;
+      if(-dot(weights,p.violations)<=h)below+=p.count;
+    });
+    percentile=below/total;
+  }
+  return {word:w,violations:v,harmony:h,prob:prob,percentile:percentile};
+}
+function sampleForms(weights,n,seed,len){
+  n=n||8;len=len||4;
+  var rng=mulberry32(seed==null?99:seed);
+  var cands=CANDIDATES_BY_LENGTH[len];
+  var scores=cands.map(function(w){return harmony(w,weights);});
+  var mx=Math.max.apply(null,scores),cum=[],acc=0;
+  scores.forEach(function(s){acc+=Math.exp(s-mx);cum.push(acc);});
+  var out=[];
+  for(var i=0;i<n;i++){
+    var r=rng()*acc,lo=0,hi=cum.length-1;
+    while(lo<hi){var mid=(lo+hi)>>1;if(cum[mid]<r)lo=mid+1;else hi=mid;}
+    out.push(cands[lo]);
+  }
+  return out;
+}
+var PRESET_WUGS=['pata','panta','tuma','sika','pan','ptak','baba','paitu','pat','kanka','aia','tnpa'];
+
+/* ---------- UI ---------- */
+var state={result:null};
+function $(id){return document.getElementById(id);}
+function render(){
+  var r=state.result;if(!r)return;
+  $('st-ll0').textContent=r.initialLL.toFixed(3);
+  $('st-ll1').textContent=r.finalLL.toFixed(3);
+  $('st-lex').textContent=LEXICON.length;
+  $('st-cand').textContent=TOTAL_CANDIDATES.toLocaleString('en-US');
+  var maxW=Math.max.apply(null,r.weights.concat([0.001]));
+  $('weight-body').innerHTML=CONSTRAINTS.map(function(c,i){
+    return '<tr><td>'+c.zh+'<br><span class="note">'+c.desc+'</span></td><td class="num">'+r.weights[i].toFixed(2)+
+      '</td><td><div class="bar"><i style="width:'+Math.round(100*r.weights[i]/maxW)+'%"></i></div></td>'+
+      '<td class="num">'+r.observed[i].toFixed(3)+'</td><td class="num">'+r.expected[i].toFixed(3)+'</td></tr>';
+  }).join('');
+  drawCurve(r.history);
+  renderWug();
+  var rows=PRESET_WUGS.map(function(w){return scoreWug(w,r.weights);})
+    .sort(function(a,b){return b.harmony-a.harmony;});
+  $('preset-body').innerHTML=rows.map(function(s){
+    return '<tr><td>'+s.word+'</td><td class="num">'+s.harmony.toFixed(2)+'</td><td class="num">'+
+      (s.prob==null?'—':s.prob.toExponential(2))+'</td><td>'+verdict(s)+'</td></tr>';
+  }).join('');
+}
+function verdict(s){
+  if(s.percentile==null)return '長度超出候選空間，僅看 H';
+  if(s.percentile>0.98)return '很像這個語言的詞 ✓';
+  if(s.percentile>0.85)return '還算像';
+  if(s.percentile>0.5)return '有點怪';
+  return '不像這個語言的詞 ✗';
+}
+function renderWug(){
+  var r=state.result;if(!r)return;
+  var word=$('in-wug').value.trim()||'panta';
+  var s=scoreWug(word,r.weights);
+  $('wug-word').textContent=s.word;
+  $('wug-verdict').textContent='— '+verdict(s);
+  $('wug-harmony').textContent=s.harmony.toFixed(2);
+  $('wug-prob').textContent=s.prob==null?'—':s.prob.toExponential(2);
+  $('wug-pct').textContent=s.percentile==null?'—':(100*s.percentile).toFixed(1)+'%';
+  $('wug-body').innerHTML=CONSTRAINTS.map(function(c,i){
+    return '<tr'+(s.violations[i]?' style="color:var(--bad)"':'')+'><td>'+c.zh+'</td><td class="num">'+s.violations[i]+
+      '</td><td class="num">'+r.weights[i].toFixed(2)+'</td><td class="num">'+(s.violations[i]*r.weights[i]).toFixed(2)+'</td></tr>';
+  }).join('');
+}
+function drawCurve(history){
+  var cv=$('cv-ll');if(!cv||!cv.getContext)return;
+  var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height,pad=48;
+  ctx.clearRect(0,0,W,H);
+  var minY=Math.min.apply(null,history),maxY=Math.max.apply(null,history);
+  var span=(maxY-minY)||1;minY-=span*0.08;maxY+=span*0.08;
+  ctx.strokeStyle='#42336a';ctx.fillStyle='#b3a8c9';ctx.font='12px system-ui';
+  for(var g=0;g<=4;g++){
+    var y=H-pad-(H-2*pad)*g/4;
+    ctx.beginPath();ctx.moveTo(pad,y);ctx.lineTo(W-14,y);ctx.stroke();
+    ctx.fillText((minY+(maxY-minY)*g/4).toFixed(2),4,y+4);
+  }
+  ctx.fillText('迭代 →',W-70,H-14);
+  ctx.strokeStyle='#c792ff';ctx.lineWidth=3;ctx.beginPath();
+  history.forEach(function(v,i){
+    var x=pad+(W-pad-24)*i/Math.max(1,history.length-1);
+    var y=H-pad-(H-2*pad)*(v-minY)/(maxY-minY);
+    if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+  });
+  ctx.stroke();
+}
+function run(){
+  state.result=train({iterations:parseInt($('in-iter').value,10),
+    lr:parseFloat($('in-lr').value),lambda:parseFloat($('in-lam').value)});
+  render();
+}
+function init(){
+  $('lex-list').innerHTML=LEXICON.slice(0,36).map(function(w){
+    return '<span class="chip">'+w+'</span>';}).join('')+'<span class="chip">…共 '+LEXICON.length+' 詞</span>';
+  [['in-iter','it-label',function(v){return v;}],
+   ['in-lr','lr-label',function(v){return parseFloat(v).toFixed(2);}],
+   ['in-lam','lam-label',function(v){return parseFloat(v).toFixed(3);}]].forEach(function(cfg){
+    $(cfg[0]).addEventListener('input',function(){$(cfg[1]).textContent=cfg[2](this.value);});
+  });
+  $('btn-train').addEventListener('click',run);
+  $('btn-wug').addEventListener('click',renderWug);
+  $('in-wug').addEventListener('input',renderWug);
+  $('btn-sample').addEventListener('click',function(){
+    var forms=sampleForms(state.result.weights,8,Math.floor(Math.random()*1e9),4);
+    $('sample-out').textContent='模型抽樣的新詞（長度 4）：'+forms.join('、');
+  });
+  run();
+}
+window.__app={SEGMENTS:SEGMENTS,CONSTRAINTS:CONSTRAINTS,LEXICON:LEXICON,PRESET_WUGS:PRESET_WUGS,
+  TOTAL_CANDIDATES:TOTAL_CANDIDATES,PATTERNS_BY_LENGTH:PATTERNS_BY_LENGTH,CANDIDATES_BY_LENGTH:CANDIDATES_BY_LENGTH,
+  mulberry32:mulberry32,normalize:normalize,violations:violations,violationsNamed:violationsNamed,
+  generateLexicon:generateLexicon,observedMean:observedMean,lengthStats:lengthStats,
+  expectedViolations:expectedViolations,logLikelihood:logLikelihood,gradient:gradient,
+  train:train,harmony:harmony,scoreWug:scoreWug,sampleForms:sampleForms,
+  getState:function(){return state;},run:run};
+init();
+</script>
+</body>
+</html>
